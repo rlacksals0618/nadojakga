@@ -1,0 +1,275 @@
+rules_version = '2';
+
+// ============================================================
+//  나도작가 Firestore 보안 규칙
+//  - 로그인한 사용자만 접근할 수 있다.
+//  - 일반인: 아이디와 비밀번호만으로 가입한다. 작품은 본인만 볼 수 있다. (제출/공개 없음)
+//  - 학생: 코드 없이 학교/학년/반으로 가입한다.
+//          내 작품 전체 + 같은 학교, 같은 학년/반 친구들이 "공개"로 제출한 작품만 읽을 수 있다.
+//  - 교사: 시도교육청 업무 메일 인증을 마친 계정만 교사로 가입할 수 있다.
+//          메일의 교육청과 학교의 교육청이 같아야 한다.
+//          자기 학교의 학생 정보와 "공개"로 제출된 작품만 읽고 삭제할 수 있다.
+//          교사도 작품을 쓸 수 있고, 제출할 때 공유할 반(여러 개)을 고른다.
+//          교사 작품은 고른 반의 학생과 같은 학교 교사가 읽을 수 있다. (신고/숨기기 없음)
+//  - 비공개(private) 작품은 작성자 본인 외에는 교사를 포함해 아무도 읽을 수 없다.
+//  - 학교는 나이스 표준학교코드(schoolCode)로 구분한다. (앱에서 나이스 검색 결과를 골라 저장)
+// ============================================================
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+    function userPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+    function hasProfile() {
+      return signedIn() && exists(userPath(request.auth.uid));
+    }
+    function me() {
+      return get(userPath(request.auth.uid)).data;
+    }
+    // 교사 = 교사 프로필 + 메일 인증을 마친 로그인 (예전 '교사 인증 코드' 계정은 교사 권한 없음)
+    function isTeacher() {
+      return hasProfile() && me().role == 'teacher' && request.auth.token.email_verified == true;
+    }
+    function isStudent() {
+      return hasProfile() && me().role == 'student';
+    }
+    function isGeneral() {
+      return hasProfile() && me().role == 'general';
+    }
+    function smallInt(v, lo, hi) {
+      return v is int && v >= lo && v <= hi;
+    }
+    function validName(v) {
+      return v is string && v.size() > 0 && v.size() <= 20;
+    }
+    function validSchool(code, name) {
+      return code is string && code.matches('^[0-9A-Za-z]{4,12}$')
+        && name is string && name.size() > 0 && name.size() <= 40;
+    }
+    function validOffice(v) {
+      return v is string && v.matches('^[A-Z][0-9]{2}$');
+    }
+    function sameSchool(data) {
+      return data.schoolCode == me().schoolCode;
+    }
+
+    // ---------- 교사 메일: 시도교육청 코드 -> 인정하는 메일 주소 ----------
+    // 앱의 TeacherMail.domains 와 내용이 같아야 한다. 하위 주소(예: @xx.sen.go.kr)도 인정한다.
+    function teacherMailPattern() {
+      return {
+        'B10': '.*[@.]sen[.]go[.]kr$',               // 서울
+        'C10': '.*[@.]pen[.]go[.]kr$',               // 부산
+        'D10': '.*[@.]dge[.]go[.]kr$',               // 대구
+        'E10': '.*[@.]ice[.]go[.]kr$',               // 인천
+        'F10': '.*[@.](gen|jne|jge)[.]go[.]kr$',     // 광주 (전남광주 통합)
+        'G10': '.*[@.]dje[.]go[.]kr$',               // 대전
+        'H10': '.*[@.]use[.]go[.]kr$',               // 울산
+        'I10': '.*[@.]sje[.]go[.]kr$',               // 세종
+        'J10': '.*[@.]goe[.]go[.]kr$',               // 경기
+        'K10': '.*[@.]gwe[.]go[.]kr$',               // 강원
+        'M10': '.*[@.]cbe[.]go[.]kr$',               // 충북
+        'N10': '.*[@.]cne[.]go[.]kr$',               // 충남
+        'P10': '.*[@.]jbe[.]go[.]kr$',               // 전북
+        'Q10': '.*[@.](gen|jne|jge)[.]go[.]kr$',     // 전남 (전남광주 통합)
+        'R10': '.*[@.]gbe([.]go)?[.]kr$',            // 경북
+        'S10': '.*[@.]gne[.]go[.]kr$',               // 경남
+        'T10': '.*[@.]jje[.]go[.]kr$'                // 제주
+      };
+    }
+    function verifiedTeacherMailFor(office) {
+      return request.auth.token.email_verified == true
+        && office in teacherMailPattern()
+        && request.auth.token.email.lower().matches(teacherMailPattern()[office]);
+    }
+    // 학생, 일반인 계정은 앱이 만든 "아이디@nadojakga.app" 주소를 쓴다
+    function isStudentLogin() {
+      return request.auth.token.email.matches('.*@nadojakga[.]app$');
+    }
+
+    // ---------- 사용자 프로필 ----------
+    match /users/{uid} {
+      // 일반인: 아이디만 기록 (학교, 이름 없음)
+      function validGeneralProfile() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['loginId', 'role', 'createdAt'])
+          && d.role == 'general'
+          && d.loginId is string && d.loginId.size() <= 80
+          && isStudentLogin();
+      }
+      function validNewProfile() {
+        let d = request.resource.data;
+        return validGeneralProfile() || d.keys().hasOnly(['loginId', 'role', 'schoolCode', 'schoolName', 'officeCode',
+                                 'grade', 'classNum', 'group', 'name', 'createdAt'])
+          && d.loginId is string && d.loginId.size() <= 80
+          && validName(d.name)
+          && validSchool(d.schoolCode, d.schoolName)
+          && validOffice(d.officeCode)
+          && (
+            (d.role == 'student'
+              && isStudentLogin()
+              && smallInt(d.grade, 1, 3)
+              && smallInt(d.classNum, 1, 20)
+              && smallInt(d.group, 1, 20))
+            ||
+            (d.role == 'teacher'
+              && verifiedTeacherMailFor(d.officeCode)
+              && d.grade == 0 && d.classNum == 0 && d.group == 0)
+          );
+      }
+
+      allow read: if signedIn() && (request.auth.uid == uid || (isTeacher() && sameSchool(resource.data)));
+      allow create: if signedIn() && request.auth.uid == uid && validNewProfile();
+      allow update: if signedIn() && request.auth.uid == uid && (
+        // 본인은 조와 이름만 바꿀 수 있다. (학교/학년/반을 바꿔 다른 반 작품을 보는 것을 막음)
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['group', 'name', 'updatedAt'])
+          && validName(request.resource.data.name)
+          && (resource.data.role == 'teacher' || smallInt(request.resource.data.group, 1, 20)))
+        ||
+        // 학교 기준이 생기기 전에 가입한 학생 계정은 학교를 한 번만 등록할 수 있다
+        (!('schoolCode' in resource.data)
+          && resource.data.role == 'student'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['schoolCode', 'schoolName', 'officeCode', 'updatedAt'])
+          && validSchool(request.resource.data.schoolCode, request.resource.data.schoolName)
+          && validOffice(request.resource.data.officeCode))
+      );
+      // 본인 탈퇴(계정 삭제) 또는 같은 학교 교사가 삭제
+      allow delete: if signedIn() && (request.auth.uid == uid || (isTeacher() && sameSchool(resource.data)));
+    }
+
+    // ---------- 작품(질문지 답안) ----------
+    match /submissions/{sid} {
+      // 작성자 정보는 항상 작성자 본인의 프로필과 같아야 한다 (남의 이름으로 제출 불가)
+      function authorMatchesMe(d) {
+        let p = me();
+        return d.uid == request.auth.uid
+          && d.schoolCode == p.schoolCode
+          && d.schoolName == p.schoolName
+          && d.grade == p.grade
+          && d.classNum == p.classNum
+          && d.group == p.group
+          && d.authorName == p.name;
+      }
+      function validContent(d) {
+        return d.title is string && d.title.size() <= 40
+          && d.answers is map && d.answers.size() <= 100
+          && d.status in ['draft', 'submitted']
+          && (!('visibility' in d) || d.visibility in ['public', 'private']);
+      }
+      function allowedKeys() {
+        return ['uid', 'schoolCode', 'schoolName', 'grade', 'classNum', 'group', 'authorName', 'title', 'answers',
+                'status', 'visibility', 'createdAt', 'updatedAt', 'submittedAt'];
+      }
+      // 교사 작품을 공유할 수 있는 반: "학년-반" (1~3학년, 1~20반)
+      function allTargets() {
+        return ['1-1', '1-2', '1-3', '1-4', '1-5', '1-6', '1-7', '1-8', '1-9', '1-10',
+                '1-11', '1-12', '1-13', '1-14', '1-15', '1-16', '1-17', '1-18', '1-19', '1-20',
+                '2-1', '2-2', '2-3', '2-4', '2-5', '2-6', '2-7', '2-8', '2-9', '2-10',
+                '2-11', '2-12', '2-13', '2-14', '2-15', '2-16', '2-17', '2-18', '2-19', '2-20',
+                '3-1', '3-2', '3-3', '3-4', '3-5', '3-6', '3-7', '3-8', '3-9', '3-10',
+                '3-11', '3-12', '3-13', '3-14', '3-15', '3-16', '3-17', '3-18', '3-19', '3-20'];
+      }
+      // 교사 작품: 작성자 정보는 교사 본인 프로필(학년/반/조 = 0)과 같고,
+      // 공유할 반(targets)은 위 목록 안에서만 고를 수 있다. 공개로 제출하려면 반을 1개 이상 골라야 한다.
+      function validTeacherWork(d) {
+        return d.keys().hasOnly(allowedKeys().concat(['targets']))
+          && authorMatchesMe(d)
+          && validContent(d)
+          && (!('targets' in d) || (d.targets is list && d.targets.size() <= 60 && d.targets.hasOnly(allTargets())))
+          && (!(d.status == 'submitted' && d.visibility == 'public') || ('targets' in d && d.targets.size() > 0));
+      }
+      // 이 학생의 반 ("학년-반")
+      function myTarget() {
+        return string(me().grade) + '-' + string(me().classNum);
+      }
+      // 일반인 작품: 학교/작성자 정보 없이, 항상 작성 중 + 비공개
+      function validGeneralWork(d) {
+        return d.keys().hasOnly(['uid', 'title', 'answers', 'status', 'visibility', 'createdAt', 'updatedAt'])
+          && d.uid == request.auth.uid
+          && d.status == 'draft'
+          && d.visibility == 'private'
+          && validContent(d);
+      }
+      // 다른 사람에게 보이는 작품 = 제출 + 공개
+      function isSharedWork() {
+        return resource.data.status == 'submitted' && resource.data.visibility == 'public';
+      }
+
+      allow read: if signedIn() && (
+        resource.data.uid == request.auth.uid
+        || (isSharedWork() && (
+              (isTeacher() && sameSchool(resource.data))
+              || (isStudent()
+                  && sameSchool(resource.data)
+                  && resource.data.grade == me().grade
+                  && resource.data.classNum == me().classNum)
+              // 교사가 우리 반에 공유한 작품 (targets 는 교사 작품에만 있다)
+              || (isStudent()
+                  && sameSchool(resource.data)
+                  && myTarget() in resource.data.targets)))
+      );
+
+      allow create: if
+        (isStudent()
+          && request.resource.data.keys().hasOnly(allowedKeys())
+          && authorMatchesMe(request.resource.data)
+          && validContent(request.resource.data))
+        || (isTeacher() && validTeacherWork(request.resource.data))
+        || (isGeneral() && validGeneralWork(request.resource.data));
+
+      allow update: if resource.data.uid == request.auth.uid && (
+        (isStudent()
+          && request.resource.data.keys().hasOnly(allowedKeys())
+          && authorMatchesMe(request.resource.data)
+          && validContent(request.resource.data))
+        || (isTeacher() && validTeacherWork(request.resource.data))
+        || (isGeneral() && validGeneralWork(request.resource.data))
+      );
+
+      // 본인, 또는 같은 학교 교사 (교사는 학생이 공개로 제출한 작품만. 다른 교사의 작품은 지울 수 없다)
+      allow delete: if signedIn() && (
+        resource.data.uid == request.auth.uid
+        || (isTeacher() && isSharedWork() && sameSchool(resource.data) && resource.data.grade > 0)
+      );
+    }
+
+    // ---------- 신고 ----------
+    // 학생이 같은 반 친구의 공개 작품을 신고한다. 문서 id = 작품id_신고한학생uid (한 작품에 한 번만)
+    // 신고한 학생 본인과 같은 학교 교사만 읽고 지울 수 있다. (작품을 쓴 학생은 누가 신고했는지 알 수 없다)
+    match /reports/{rid} {
+      function validReport(d) {
+        let w = get(/databases/$(database)/documents/submissions/$(d.workId)).data;
+        let p = me();
+        return d.keys().hasOnly(['workId', 'authorUid', 'reporterUid', 'schoolCode', 'grade', 'classNum',
+                                 'reason', 'detail', 'blockAuthor', 'createdAt'])
+          && d.keys().hasAll(['workId', 'authorUid', 'reporterUid', 'schoolCode', 'grade', 'classNum',
+                              'reason', 'detail', 'blockAuthor', 'createdAt'])
+          && d.workId is string
+          && rid == d.workId + '_' + request.auth.uid
+          && d.reporterUid == request.auth.uid
+          && d.reason in ['abuse', 'bullying', 'privacy', 'inappropriate', 'other']
+          && d.detail is string && d.detail.size() <= 200
+          && d.blockAuthor is bool
+          && d.createdAt == request.time
+          && d.schoolCode == p.schoolCode && d.grade == p.grade && d.classNum == p.classNum
+          // 신고할 수 있는 작품 = 같은 반 친구가 공개로 제출한 작품 (내 작품은 신고할 수 없음)
+          && w.status == 'submitted' && w.visibility == 'public'
+          && w.schoolCode == p.schoolCode && w.grade == p.grade && w.classNum == p.classNum
+          && w.uid == d.authorUid && w.uid != request.auth.uid;
+      }
+
+      allow create: if isStudent() && validReport(request.resource.data);
+      allow read, delete: if signedIn() && (
+        resource.data.reporterUid == request.auth.uid
+        || (isTeacher() && sameSchool(resource.data))
+      );
+    }
+
+    // 그 밖의 모든 경로는 차단 (예전 가입 코드 컬렉션 joincodes / teachercodes 포함)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,30 @@
+# 빌드 결과물
+.gradle/
+.kotlin/
+build/
+app/build/
+*.apk
+*.aab
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# 서명 키, 비밀번호 (절대 올리지 않는다)
+*.jks
+*.keystore
+keystore.properties
+
+# 로컬 설정, API 키
+local.properties
+app/google-services.json
+
+# 이 PC 전용 빌드 도구와 스크립트
+UsersAAAAndroidBuildsdk/
+*.bat
+!gradlew.bat
+
+# Firebase: 보안 규칙만 공개하고 호스팅(개인정보처리방침), 프로젝트 설정은 제외
+firebase/*
+!firebase/firestore.rules

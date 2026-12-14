@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 원고지 형태의 단정한 아이콘: 흰 종이 + 파란 줄 + 연필 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 종이 -->
+    <path android:fillColor="#FFFFFF" android:pathData="M34,30h34v48h-34z" />
+    <!-- 줄 -->
+    <path android:fillColor="#1E4FA3" android:pathData="M39,39h24v3h-24z" />
+    <path android:fillColor="#1E4FA3" android:pathData="M39,47h24v3h-24z" />
+    <path android:fillColor="#1E4FA3" android:pathData="M39,55h24v3h-24z" />
+    <path android:fillColor="#1E4FA3" android:pathData="M39,63h14v3h-14z" />
+    <!-- 연필 -->
+    <path android:fillColor="#FFFFFF" android:pathData="M72,44l6,6l-16,16l-6,0l0,-6z" />
+    <path android:fillColor="#1E4FA3" android:pathData="M58,62l2,2l-2,0z" />
+</vector>
